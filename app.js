@@ -113,8 +113,8 @@
     (async () => {
       try {
         await channel.attach();
-        const page = await channel.history({ untilAttach: true, limit: 1000, direction: 'forwards' });
-        page.items.forEach((m) => apply(m, false));
+        const page = await channel.history({ untilAttach: true, limit: 1000 });
+        page.items.slice().reverse().forEach((m) => apply(m, false)); // oldest first
       } catch {
         addSystem('Could not load earlier messages.');
       }
