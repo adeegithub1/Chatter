@@ -54,7 +54,12 @@ module.exports = async (req, res) => {
       try {
         r = await fetch(
           `https://${host}/channels/${encodeURIComponent(CHANNEL)}/presence?limit=100`,
-          { headers: { Authorization: 'Basic ' + Buffer.from(apiKey).toString('base64') } }
+          {
+            headers: {
+              Authorization: 'Basic ' + Buffer.from(apiKey).toString('base64'),
+              'X-Ably-ClientId': Buffer.from('chat-server').toString('base64')
+            }
+          }
         );
         break;
       } catch (err) {
