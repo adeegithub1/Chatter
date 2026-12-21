@@ -4,6 +4,11 @@
   const CHANNEL = 'chat:room';
   const DAY = 24 * 60 * 60 * 1000;
   const MAX_LEN = 2000;
+
+  // Privacy switches (true/false):
+  const LOGOUT_ON_HIDE = true;   // log out when you switch tab/app, lock the phone, or minimize
+  const CONFIRM_ON_BACK = false; // false = back button logs out at once; true = asks first
+  const EXIT_ON_BACK = true;     // back button also leaves the page (returns to Instagram, etc.)
   const RANK = { sent: 0, delivered: 1, read: 2 };
   const $ = (id) => document.getElementById(id);
 
@@ -420,9 +425,14 @@
     }
   });
 
-  /* ---------- back button ---------- */
+  /* ---------- back button and auto logout ---------- */
   window.addEventListener('popstate', async () => {
     if (!inChat) return;
+    if (!CONFIRM_ON_BACK) {
+      leaveChat('You were logged out. Enter the password to join again.');
+      exitPage();
+      return;
+    }
     const leave = await choose(
       'Leave this chat?',
       'The conversation will be cleared from this screen and you will be disconnected. You will need the password to come back.',
@@ -431,12 +441,33 @@
         { label: 'Leave and clear', value: true }
       ]
     );
-    if (leave === true) leaveChat();
+    if (leave === true) { leaveChat(); exitPage(); }
     else if (inChat) history.pushState({ chat: true }, '');
   });
 
+  // Go back to the page that opened this one. If there is nothing to go back to
+  // (for example some in-app browsers), show a blank page so the chat is gone.
+  function exitPage() {
+    if (!EXIT_ON_BACK) return;
+    history.back();
+    setTimeout(() => {
+      try { window.close(); } catch {}
+      location.replace('about:blank');
+    }, 400);
+  }
+
+  function autoLogout() {
+    if (inChat && LOGOUT_ON_HIDE) {
+      leaveChat('You were logged out because you left the screen. Enter the password to join again.');
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) autoLogout(); });
+  window.addEventListener('pagehide', autoLogout);
+  document.addEventListener('freeze', autoLogout);
+
   /* ---------- notifications (generic, no previews, click does nothing) ---------- */
   function askNotificationPermission() {
+    if (LOGOUT_ON_HIDE) return; // notifications cannot work while logged out in the background
     if ('Notification' in window && Notification.permission === 'default') {
       try { Notification.requestPermission(); } catch {}
     }
