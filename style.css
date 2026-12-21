@@ -67,6 +67,9 @@ button.ghost { background: transparent; color: var(--text); border: 1px solid va
 .bubble.out { align-self: flex-end; background: var(--out); border-bottom-right-radius: 4px; }
 .bubble .text { white-space: pre-wrap; }
 .bubble .time { float: right; margin: 6px 0 0 10px; font-size: 11px; color: rgba(230,237,240,.55); }
+.tick { display: inline-block; margin-left: 4px; vertical-align: -1px; color: rgba(230,237,240,.55); }
+.tick svg { display: block; }
+.tick.read { color: #53bdeb; }
 .bubble::after { content: ""; display: block; clear: both; }
 .system { align-self: center; color: var(--muted); font-size: 13px; padding: 4px 10px; text-align: center; }
 
@@ -100,7 +103,8 @@ textarea {
 .modal-box { width: 100%; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
 .modal-box h2 { margin: 0 0 8px; font-size: 18px; }
 .modal-box p { margin: 0 0 18px; color: var(--muted); font-size: 15px; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+button.danger { background: var(--danger); color: #fff; }
 
 @media (min-width: 700px) {
   #messages { padding: 18px max(24px, calc((100vw - 760px) / 2)); }
