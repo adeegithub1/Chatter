@@ -57,7 +57,8 @@ module.exports = async (req, res) => {
           {
             headers: {
               Authorization: 'Basic ' + Buffer.from(apiKey).toString('base64'),
-              'X-Ably-ClientId': Buffer.from('chat-server').toString('base64')
+              'X-Ably-ClientId': Buffer.from('chat-server').toString('base64'),
+              'Ably-Agent': 'ably-pubsub-js/3.0.0 ably-pubsub-server'
             }
           }
         );
