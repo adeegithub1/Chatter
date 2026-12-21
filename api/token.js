@@ -48,10 +48,23 @@ module.exports = async (req, res) => {
 
   // Only two people at a time: refuse a third person who is not already in the room.
   try {
-    const r = await fetch(
-      `https://rest.ably.net/channels/${encodeURIComponent(CHANNEL)}/presence?limit=100`,
-      { headers: { Authorization: 'Basic ' + Buffer.from(apiKey).toString('base64') } }
-    );
+    let r = null;
+    let lastErr = null;
+    for (const host of ['rest.ably.io', 'rest.ably.net']) {
+      try {
+        r = await fetch(
+          `https://${host}/channels/${encodeURIComponent(CHANNEL)}/presence?limit=100`,
+          { headers: { Authorization: 'Basic ' + Buffer.from(apiKey).toString('base64') } }
+        );
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!r) {
+      const why = lastErr && lastErr.cause ? (lastErr.cause.code || lastErr.cause.message) : (lastErr && lastErr.message);
+      throw new Error('network error: ' + why);
+    }
     if (!r.ok) {
       const t = await r.text();
       throw new Error('Ably replied ' + r.status + ': ' + t.slice(0, 300));
