@@ -52,7 +52,10 @@ module.exports = async (req, res) => {
       `https://rest.ably.net/channels/${encodeURIComponent(CHANNEL)}/presence?limit=100`,
       { headers: { Authorization: 'Basic ' + Buffer.from(apiKey).toString('base64') } }
     );
-    if (!r.ok) throw new Error('presence ' + r.status);
+    if (!r.ok) {
+      const t = await r.text();
+      throw new Error('Ably replied ' + r.status + ': ' + t.slice(0, 300));
+    }
     const members = await r.json();
     const others = new Set(
       members.map((m) => m.clientId).filter((id) => id && id !== deviceId)
@@ -61,7 +64,7 @@ module.exports = async (req, res) => {
       return res.status(403).json({ error: 'This chat already has two people in it.' });
     }
   } catch (e) {
-    return res.status(503).json({ error: 'Could not reach the messaging service. Check ABLY_API_KEY.' });
+    return res.status(503).json({ error: 'Could not reach the messaging service. Check ABLY_API_KEY. Details: ' + e.message });
   }
 
   // Signed Ably token request (no SDK needed on the server).
