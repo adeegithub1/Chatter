@@ -4,6 +4,7 @@
   const CHANNEL = 'chat:room';
   const DAY = 24 * 60 * 60 * 1000;
   const MAX_LEN = 2000;
+  const RANK = { sent: 0, delivered: 1, read: 2 };
   const $ = (id) => document.getElementById(id);
 
   const els = {
@@ -11,12 +12,13 @@
     chat: $('chat'), messages: $('messages'), status: $('status'), statusText: $('statusText'),
     clearBtn: $('clearBtn'), composer: $('composer'), input: $('input'),
     emojiBtn: $('emojiBtn'), emojiPanel: $('emojiPanel'),
-    modal: $('modal'), mTitle: $('mTitle'), mText: $('mText'), mOk: $('mOk'), mCancel: $('mCancel')
+    modal: $('modal'), mTitle: $('mTitle'), mText: $('mText'), mActions: $('mActions')
   };
 
-  // Messages are never written to browser storage. Only a random device ID is,
-  // so your own messages keep showing on the right after a refresh.
+  // Messages are never written to browser storage. Only two small values are:
+  // a random device ID, and the time you last used "Clear for me".
   const deviceId = getDeviceId();
+  let clearedBefore = getClearedBefore();
 
   let password = '';          // kept in memory only, cleared on leave
   let firstToken = null;
@@ -24,23 +26,29 @@
   let inChat = false, ready = false;
   let buffer = [];
   const seen = new Set();
+  const own = new Map();      // id -> { el, state } for my messages (tick marks)
+  const needRead = new Set(); // ids of incoming messages I haven't confirmed as read
+  let latestTs = 0;
   let connState = 'connecting', partnerOnline = false;
   let sweepTimer = null;
 
+  function randomId() {
+    const a = new Uint8Array(12);
+    crypto.getRandomValues(a);
+    return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
   function getDeviceId() {
-    const make = () => {
-      const a = new Uint8Array(12);
-      crypto.getRandomValues(a);
-      return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
-    };
     try {
       let id = localStorage.getItem('chat-device-id');
       if (!id || !/^[a-z0-9]{16,40}$/.test(id)) {
-        id = make();
+        id = randomId();
         localStorage.setItem('chat-device-id', id);
       }
       return id;
-    } catch { return make(); }
+    } catch { return randomId(); }
+  }
+  function getClearedBefore() {
+    try { return Number(localStorage.getItem('chat-cleared-before')) || 0; } catch { return 0; }
   }
 
   /* ---------- service worker (generic notifications only) ---------- */
@@ -123,6 +131,10 @@
       buffer = [];
       try { await channel.presence.enter(); } catch {}
       refreshPresence();
+      if (needRead.size) {
+        if (isActive()) markRead();
+        else sendReceipt([...needRead], 'delivered');
+      }
       scrollBottom();
     })();
 
@@ -163,11 +175,13 @@
     firstToken = null;
     buffer = [];
     seen.clear();
+    needRead.clear();
+    latestTs = 0;
     partnerOnline = false;
     connState = 'connecting';
     clearUI();
     closeEmoji();
-    closeModal(false);
+    closeModal(null);
     els.chat.classList.add('hidden');
     els.login.classList.remove('hidden');
     els.loginError.textContent = message || '';
@@ -179,22 +193,59 @@
       if (seen.has(m.id)) return;
       seen.add(m.id);
     }
+    if (m.timestamp && m.timestamp > latestTs) latestTs = m.timestamp;
+
     if (m.name === 'clear') {
       clearUI();
       if (live) addSystem('The chat was cleared.');
       return;
     }
+
+    if (m.name === 'receipt') {
+      const d = m.data || {};
+      if (!Array.isArray(d.ids) || !(d.state in RANK)) return;
+      if (m.clientId === deviceId) {
+        if (d.state === 'read') d.ids.forEach((id) => needRead.delete(id));
+      } else {
+        d.ids.forEach((id) => setTick(id, d.state));
+      }
+      return;
+    }
+
     if (m.name !== 'msg') return;
     const text = m.data && typeof m.data.text === 'string' ? m.data.text.slice(0, MAX_LEN) : '';
     if (!text) return;
     const ts = m.timestamp || Date.now();
-    if (Date.now() - ts > DAY) return; // expired
+    if (Date.now() - ts > DAY) return;   // expired
+    if (ts <= clearedBefore) return;     // cleared on this device
     const mine = m.clientId === deviceId;
-    addBubble(text, ts, mine);
-    if (live && !mine) notify();
+    addBubble(text, ts, mine, m.id);
+
+    if (!mine && m.id) {
+      needRead.add(m.id);
+      if (live) {
+        if (isActive()) markRead(); else sendReceipt([m.id], 'delivered');
+        notify();
+      }
+    }
   }
 
-  function addBubble(text, ts, mine) {
+  const TICK_SINGLE = '<svg viewBox="0 0 13 12" width="13" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="1.5,6.5 5,10 11.5,2"/></svg>';
+  const TICK_DOUBLE = '<svg viewBox="0 0 18 12" width="18" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="1.5,6.5 5,10 11.5,2"/><polyline points="7,10 13.5,2"/></svg>';
+
+  function renderTick(el, state) {
+    el.className = 'tick ' + state;
+    el.innerHTML = state === 'sent' ? TICK_SINGLE : TICK_DOUBLE; // constant markup only
+    el.title = state === 'read' ? 'Read' : state === 'delivered' ? 'Delivered' : 'Sent';
+  }
+  function setTick(id, state) {
+    const entry = own.get(id);
+    if (!entry || RANK[state] <= RANK[entry.state]) return;
+    entry.state = state;
+    renderTick(entry.el, state);
+  }
+
+  function addBubble(text, ts, mine, id) {
     const stick = nearBottom();
     const d = document.createElement('div');
     d.className = 'bubble ' + (mine ? 'out' : 'in');
@@ -204,7 +255,13 @@
     t.textContent = text;
     const time = document.createElement('span');
     time.className = 'time';
-    time.textContent = new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    time.append(new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    if (mine) {
+      const tick = document.createElement('span');
+      renderTick(tick, 'sent');
+      time.append(tick);
+      if (id) own.set(id, { el: tick, state: 'sent' });
+    }
     d.append(t, time);
     els.messages.appendChild(d);
     if (stick || mine) scrollBottom();
@@ -218,7 +275,11 @@
     scrollBottom();
   }
 
-  function clearUI() { els.messages.replaceChildren(); }
+  function clearUI() {
+    els.messages.replaceChildren();
+    own.clear();
+    needRead.clear();
+  }
 
   function removeExpired() {
     const cutoff = Date.now() - DAY;
@@ -232,6 +293,24 @@
     return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
   }
   function scrollBottom() { els.messages.scrollTop = els.messages.scrollHeight; }
+
+  /* ---------- read receipts ---------- */
+  function isActive() { return !document.hidden && document.hasFocus(); }
+
+  function sendReceipt(ids, state) {
+    if (!channel) return;
+    for (let i = 0; i < ids.length; i += 100) {
+      Promise.resolve(channel.publish('receipt', { ids: ids.slice(i, i + 100), state })).catch(() => {});
+    }
+  }
+  function markRead() {
+    if (!ready || !channel || !needRead.size || !isActive()) return;
+    const ids = [...needRead];
+    needRead.clear();
+    sendReceipt(ids, 'read');
+  }
+  document.addEventListener('visibilitychange', markRead);
+  window.addEventListener('focus', markRead);
 
   /* ---------- sending ---------- */
   els.composer.addEventListener('submit', async (e) => {
@@ -287,33 +366,55 @@
   });
   function closeEmoji() { els.emojiPanel.classList.add('hidden'); }
 
-  /* ---------- confirm dialog ---------- */
+  /* ---------- dialog ---------- */
   let modalResolve = null;
-  function confirmDialog(title, text, okLabel, cancelLabel) {
-    if (modalResolve) closeModal(false);
+  // buttons: [{ label, value, ghost?, danger? }]; resolves with the clicked value, or null if dismissed
+  function choose(title, text, buttons) {
+    if (modalResolve) closeModal(null);
     els.mTitle.textContent = title;
     els.mText.textContent = text;
-    els.mOk.textContent = okLabel;
-    els.mCancel.textContent = cancelLabel;
+    els.mActions.replaceChildren();
+    buttons.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = b.label;
+      if (b.ghost) btn.classList.add('ghost');
+      if (b.danger) btn.classList.add('danger');
+      btn.addEventListener('click', () => closeModal(b.value));
+      els.mActions.appendChild(btn);
+    });
     els.modal.classList.remove('hidden');
-    els.mCancel.focus();
+    const safe = els.mActions.querySelector('.ghost');
+    if (safe) safe.focus();
     return new Promise((resolve) => { modalResolve = resolve; });
   }
-  function closeModal(result) {
+  function closeModal(value) {
     els.modal.classList.add('hidden');
-    if (modalResolve) { const r = modalResolve; modalResolve = null; r(result); }
+    if (modalResolve) { const r = modalResolve; modalResolve = null; r(value); }
   }
-  els.mOk.addEventListener('click', () => closeModal(true));
-  els.mCancel.addEventListener('click', () => closeModal(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modalResolve) closeModal(null);
+  });
 
   /* ---------- clear chat ---------- */
   els.clearBtn.addEventListener('click', async () => {
-    const ok = await confirmDialog(
+    const choice = await choose(
       'Clear the chat?',
-      'This clears the conversation on both screens. Copies may stay with the messaging service until they expire after 24 hours.',
-      'Clear chat', 'Cancel'
+      '"Clear for me" removes the messages on this device only; the other person keeps theirs. ' +
+      '"Clear for everyone" clears both screens. Copies may stay with the messaging service until they expire after 24 hours.',
+      [
+        { label: 'Cancel', value: null, ghost: true },
+        { label: 'Clear for me', value: 'me', ghost: true },
+        { label: 'Clear for everyone', value: 'all', danger: true }
+      ]
     );
-    if (ok && channel) {
+    if (choice === 'me') {
+      markRead();
+      clearedBefore = latestTs || Date.now();
+      try { localStorage.setItem('chat-cleared-before', String(clearedBefore)); } catch {}
+      clearUI();
+      addSystem('Cleared on this device only.');
+    } else if (choice === 'all' && channel) {
       try { await channel.publish('clear', {}); }
       catch { addSystem('Could not clear the chat. Check your connection.'); }
     }
@@ -322,12 +423,15 @@
   /* ---------- back button ---------- */
   window.addEventListener('popstate', async () => {
     if (!inChat) return;
-    const ok = await confirmDialog(
+    const leave = await choose(
       'Leave this chat?',
       'The conversation will be cleared from this screen and you will be disconnected. You will need the password to come back.',
-      'Leave and clear', 'Stay'
+      [
+        { label: 'Stay', value: false, ghost: true },
+        { label: 'Leave and clear', value: true }
+      ]
     );
-    if (ok) leaveChat();
+    if (leave === true) leaveChat();
     else if (inChat) history.pushState({ chat: true }, '');
   });
 
