@@ -90,7 +90,7 @@
     els.chat.classList.remove('hidden');
     history.pushState({ chat: true }, '');
 
-    realtime = new Ably.Realtime({
+    realtime = AblyPubSub.createClient({
       authCallback: (params, cb) => {
         if (firstToken) { const t = firstToken; firstToken = null; return cb(null, t); }
         fetchToken().then((t) => cb(null, t)).catch((err) => cb(err.message, null));
