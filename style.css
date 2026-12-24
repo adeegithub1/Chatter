@@ -97,6 +97,15 @@ textarea {
 }
 .emoji-panel button:active { background: var(--line); }
 
+/* Photos */
+.bubble.has-photo { max-width: 72%; padding: 4px 4px 6px; }
+.bubble .photo { display: block; max-width: 100%; max-height: 320px; border-radius: 10px; cursor: zoom-in; }
+.bubble.has-photo .time, .bubble.has-photo .seen { padding-right: 6px; }
+.viewer { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.94); display: grid; grid-template-rows: 1fr auto; padding: 12px; padding-top: calc(12px + env(safe-area-inset-top)); cursor: zoom-out; }
+.viewer img { max-width: 100%; max-height: 100%; min-height: 0; margin: auto; object-fit: contain; }
+.viewer-bar { display: flex; justify-content: center; gap: 12px; padding: 12px 0 calc(6px + env(safe-area-inset-bottom)); cursor: default; }
+.viewer-bar button { min-width: 120px; }
+
 /* Confirm dialog */
 .modal {
   position: fixed; inset: 0; background: rgba(0,0,0,.6); display: grid; place-items: center; padding: 20px; z-index: 10;
