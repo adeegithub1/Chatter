@@ -70,6 +70,7 @@ button.ghost { background: transparent; color: var(--text); border: 1px solid va
 .tick { display: inline-block; margin-left: 4px; vertical-align: -1px; color: rgba(230,237,240,.55); }
 .tick svg { display: block; }
 .tick.read { color: #53bdeb; }
+.bubble .seen { display: block; clear: both; text-align: right; font-size: 11px; color: #53bdeb; margin-top: 2px; }
 .bubble::after { content: ""; display: block; clear: both; }
 .system { align-self: center; color: var(--muted); font-size: 13px; padding: 4px 10px; text-align: center; }
 
