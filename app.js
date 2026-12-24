@@ -6,9 +6,11 @@
   const MAX_LEN = 2000;
 
   // Privacy switches (true/false):
+  const EXPIRE_AFTER_DAYS = 5;   // messages older than this are removed from the screen (0 = never)
   const LOGOUT_ON_HIDE = true;   // log out when you switch tab/app, lock the phone, or minimize
   const CONFIRM_ON_BACK = false; // false = back button logs out at once; true = asks first
   const EXIT_ON_BACK = true;     // back button also leaves the page (returns to Instagram, etc.)
+  const EXPIRE_MS = EXPIRE_AFTER_DAYS * DAY;
   const RANK = { sent: 0, delivered: 1, read: 2 };
   const $ = (id) => document.getElementById(id);
 
@@ -143,7 +145,7 @@
       scrollBottom();
     })();
 
-    sweepTimer = setInterval(removeExpired, 30000);
+    if (EXPIRE_MS) sweepTimer = setInterval(removeExpired, 30000);
     updateStatus();
   }
 
@@ -212,7 +214,7 @@
       if (m.clientId === deviceId) {
         if (d.state === 'read') d.ids.forEach((id) => needRead.delete(id));
       } else {
-        d.ids.forEach((id) => setTick(id, d.state));
+        d.ids.forEach((id) => setTick(id, d.state, m.timestamp || Date.now()));
       }
       return;
     }
@@ -221,7 +223,7 @@
     const text = m.data && typeof m.data.text === 'string' ? m.data.text.slice(0, MAX_LEN) : '';
     if (!text) return;
     const ts = m.timestamp || Date.now();
-    if (Date.now() - ts > DAY) return;   // expired
+    if (EXPIRE_MS && Date.now() - ts > EXPIRE_MS) return; // expired
     if (ts <= clearedBefore) return;     // cleared on this device
     const mine = m.clientId === deviceId;
     addBubble(text, ts, mine, m.id);
@@ -243,11 +245,22 @@
     el.innerHTML = state === 'sent' ? TICK_SINGLE : TICK_DOUBLE; // constant markup only
     el.title = state === 'read' ? 'Read' : state === 'delivered' ? 'Delivered' : 'Sent';
   }
-  function setTick(id, state) {
+  function fmtSeen(ts) {
+    const d = new Date(ts);
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  function setTick(id, state, ts) {
     const entry = own.get(id);
     if (!entry || RANK[state] <= RANK[entry.state]) return;
     entry.state = state;
     renderTick(entry.el, state);
+    if (state === 'read') {
+      entry.seen.textContent = 'Seen ' + fmtSeen(ts);
+      entry.seen.classList.remove('hidden');
+    }
   }
 
   function addBubble(text, ts, mine, id) {
@@ -265,9 +278,14 @@
       const tick = document.createElement('span');
       renderTick(tick, 'sent');
       time.append(tick);
-      if (id) own.set(id, { el: tick, state: 'sent' });
+      d.append(t, time);
+      const seen = document.createElement('span');
+      seen.className = 'seen hidden';
+      d.append(seen);
+      if (id) own.set(id, { el: tick, state: 'sent', seen });
+    } else {
+      d.append(t, time);
     }
-    d.append(t, time);
     els.messages.appendChild(d);
     if (stick || mine) scrollBottom();
   }
@@ -287,7 +305,7 @@
   }
 
   function removeExpired() {
-    const cutoff = Date.now() - DAY;
+    const cutoff = Date.now() - EXPIRE_MS;
     els.messages.querySelectorAll('.bubble').forEach((b) => {
       if (Number(b.dataset.ts) < cutoff) b.remove();
     });
