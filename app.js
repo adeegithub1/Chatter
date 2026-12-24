@@ -4,6 +4,7 @@
   const CHANNEL = 'chat:room';
   const DAY = 24 * 60 * 60 * 1000;
   const MAX_LEN = 2000;
+  const MAX_IMG_CHARS = 60000; // Ably allows 64 KiB per message; photos are shrunk to fit
 
   // Privacy switches (true/false):
   const EXPIRE_AFTER_DAYS = 5;   // messages older than this are removed from the screen (0 = never)
@@ -18,6 +19,7 @@
     login: $('login'), loginForm: $('loginForm'), pw: $('pw'), loginBtn: $('loginBtn'), loginError: $('loginError'),
     chat: $('chat'), messages: $('messages'), status: $('status'), statusText: $('statusText'),
     clearBtn: $('clearBtn'), composer: $('composer'), input: $('input'),
+    attachBtn: $('attachBtn'), fileInput: $('fileInput'), viewer: $('viewer'), viewerImg: $('viewerImg'), saveBtn: $('saveBtn'), closeViewerBtn: $('closeViewerBtn'),
     emojiBtn: $('emojiBtn'), emojiPanel: $('emojiPanel'),
     modal: $('modal'), mTitle: $('mTitle'), mText: $('mText'), mActions: $('mActions')
   };
@@ -188,6 +190,7 @@
     connState = 'connecting';
     clearUI();
     closeEmoji();
+    closeViewer();
     closeModal(null);
     els.chat.classList.add('hidden');
     els.login.classList.remove('hidden');
@@ -220,13 +223,17 @@
     }
 
     if (m.name !== 'msg') return;
-    const text = m.data && typeof m.data.text === 'string' ? m.data.text.slice(0, MAX_LEN) : '';
-    if (!text) return;
+    const data = m.data || {};
+    const text = typeof data.text === 'string' ? data.text.slice(0, MAX_LEN) : '';
+    // Only plain JPEG data URLs are ever displayed (never SVG or other types).
+    const img = typeof data.img === 'string' && data.img.length <= MAX_IMG_CHARS + 2000 &&
+      /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(data.img) ? data.img : '';
+    if (!text && !img) return;
     const ts = m.timestamp || Date.now();
     if (EXPIRE_MS && Date.now() - ts > EXPIRE_MS) return; // expired
     if (ts <= clearedBefore) return;     // cleared on this device
     const mine = m.clientId === deviceId;
-    addBubble(text, ts, mine, m.id);
+    addBubble(text, ts, mine, m.id, img);
 
     if (!mine && m.id) {
       needRead.add(m.id);
@@ -263,14 +270,25 @@
     }
   }
 
-  function addBubble(text, ts, mine, id) {
+  function addBubble(text, ts, mine, id, img) {
     const stick = nearBottom();
     const d = document.createElement('div');
     d.className = 'bubble ' + (mine ? 'out' : 'in');
     d.dataset.ts = String(ts);
     const t = document.createElement('span');
     t.className = 'text';
-    t.textContent = text;
+    if (img) {
+      d.classList.add('has-photo');
+      const p = document.createElement('img');
+      p.className = 'photo';
+      p.alt = 'Photo';
+      p.src = img;
+      p.addEventListener('click', () => openViewer(img));
+      p.addEventListener('load', () => { if (stick || mine) scrollBottom(); });
+      t.append(p);
+    } else {
+      t.textContent = text;
+    }
     const time = document.createElement('span');
     time.className = 'time';
     time.append(new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -365,6 +383,105 @@
     els.input.style.height = Math.min(els.input.scrollHeight, 120) + 'px';
   }
 
+  /* ---------- photos ---------- */
+  let picking = false, pickTimer = null; // stops auto logout while the phone's photo picker is open
+
+  function openViewer(src) { els.viewerImg.src = src; els.viewer.classList.remove('hidden'); }
+  function closeViewer() { els.viewer.classList.add('hidden'); els.viewerImg.removeAttribute('src'); }
+  els.viewer.addEventListener('click', (e) => { if (!e.target.closest('.viewer-bar')) closeViewer(); });
+  els.closeViewerBtn.addEventListener('click', closeViewer);
+
+  // Photos are only saved to the device when you tap "Save photo".
+  els.saveBtn.addEventListener('click', async () => {
+    const src = els.viewerImg.getAttribute('src');
+    if (!src) return;
+    const name = 'photo-' + Date.now() + '.jpg';
+    try {
+      const blob = await (await fetch(src)).blob();
+      const file = new File([blob], name, { type: 'image/jpeg' });
+      if (isTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        // Phone share sheet: choose "Save Image" to put it in your gallery.
+        picking = true; // the share sheet hides the page; do not auto logout
+        clearTimeout(pickTimer);
+        pickTimer = setTimeout(() => { picking = false; }, 180000);
+        try { await navigator.share({ files: [file] }); } catch {}
+        picking = false;
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch {
+      addSystem('Could not save the photo on this device.');
+    }
+  });
+
+  function loadImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => { URL.revokeObjectURL(url); resolve(im); };
+      im.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+      im.src = url;
+    });
+  }
+
+  // Re-draws the photo smaller as JPEG. This also removes hidden data such as GPS location.
+  async function compressImage(file) {
+    let src;
+    try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch { src = await loadImage(file); }
+    const w0 = src.width || src.naturalWidth, h0 = src.height || src.naturalHeight;
+    for (const maxSide of [1024, 800, 640, 480, 360]) {
+      const scale = Math.min(1, maxSide / Math.max(w0, h0));
+      const w = Math.max(1, Math.round(w0 * scale)), h = Math.max(1, Math.round(h0 * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(src, 0, 0, w, h);
+      for (const q of [0.7, 0.55, 0.42]) {
+        const url = canvas.toDataURL('image/jpeg', q);
+        if (url.length <= MAX_IMG_CHARS) { if (src.close) src.close(); return url; }
+      }
+    }
+    throw new Error('too big');
+  }
+
+  async function sendPhoto(file) {
+    if (!channel || !file) return;
+    if (!file.type.startsWith('image/')) { addSystem('Only photos can be sent.'); return; }
+    els.attachBtn.disabled = true;
+    try {
+      const img = await compressImage(file);
+      await channel.publish('msg', { img });
+    } catch {
+      addSystem('Could not send the photo. Try a different picture.');
+    } finally {
+      els.attachBtn.disabled = false;
+    }
+  }
+
+  els.attachBtn.addEventListener('click', () => {
+    picking = true;
+    clearTimeout(pickTimer);
+    pickTimer = setTimeout(() => { picking = false; }, 180000);
+    els.fileInput.click();
+  });
+  els.fileInput.addEventListener('change', () => {
+    picking = false;
+    const file = els.fileInput.files[0];
+    els.fileInput.value = '';
+    sendPhoto(file);
+  });
+  els.fileInput.addEventListener('cancel', () => { picking = false; });
+
   /* ---------- emoji ---------- */
   const EMOJIS = ('😀 😃 😄 😁 😆 😅 😂 🤣 🥲 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😜 🤪 😝 🤗 🤭 🤫 🤔 😐 😑 😶 😏 😒 🙄 😬 😮‍💨 😔 😪 😴 😷 🤒 🤕 🤢 🥵 🥶 🥴 😵 🤯 🥳 😎 🤓 😕 😟 🙁 😮 😲 😳 🥺 😦 😧 😨 😰 😢 😭 😱 😖 😣 😞 😓 😩 😫 🥱 😤 😡 😠 🤬 😈 💀 💩 🤡 👻 🙈 🙉 🙊 ' +
     '❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💯 💢 💥 💫 💦 🔥 ✨ 🎉 🎊 ' +
@@ -416,7 +533,7 @@
     if (modalResolve) { const r = modalResolve; modalResolve = null; r(value); }
   }
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && modalResolve) closeModal(null);
+    if (e.key === 'Escape') { if (modalResolve) closeModal(null); else closeViewer(); }
   });
 
   /* ---------- clear chat ---------- */
@@ -475,7 +592,7 @@
   }
 
   function autoLogout() {
-    if (inChat && LOGOUT_ON_HIDE) {
+    if (inChat && LOGOUT_ON_HIDE && !picking) {
       leaveChat('You were logged out because you left the screen. Enter the password to join again.');
     }
   }
