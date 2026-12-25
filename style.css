@@ -97,6 +97,20 @@ textarea {
 }
 .emoji-panel button:active { background: var(--line); }
 
+/* Voice call */
+.actions { display: flex; gap: 8px; }
+#callBtn { font-family: var(--emoji-font); font-size: 18px; padding: 6px 12px; }
+#callBtn:disabled { opacity: .4; cursor: default; }
+.call-panel {
+  position: fixed; left: 0; right: 0; top: 0; z-index: 9; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: calc(10px + env(safe-area-inset-top)) 14px 10px; background: #0f3a34; border-bottom: 1px solid var(--accent);
+}
+.call-info { min-width: 0; }
+#callTitle { font-weight: 600; }
+#callSub { font-size: 13px; color: #a9c9c3; }
+.call-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.call-actions button { padding: 9px 14px; }
+
 /* Photos */
 .bubble.has-photo { max-width: 72%; padding: 4px 4px 6px; }
 .bubble .photo { display: block; max-width: 100%; max-height: 320px; border-radius: 10px; cursor: zoom-in; }
