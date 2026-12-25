@@ -20,6 +20,8 @@
     chat: $('chat'), messages: $('messages'), status: $('status'), statusText: $('statusText'),
     clearBtn: $('clearBtn'), composer: $('composer'), input: $('input'),
     attachBtn: $('attachBtn'), fileInput: $('fileInput'), viewer: $('viewer'), viewerImg: $('viewerImg'), saveBtn: $('saveBtn'), closeViewerBtn: $('closeViewerBtn'),
+    callBtn: $('callBtn'), callPanel: $('callPanel'), callTitle: $('callTitle'), callSub: $('callSub'),
+    callActions: $('callActions'), remoteAudio: $('remoteAudio'),
     emojiBtn: $('emojiBtn'), emojiPanel: $('emojiPanel'),
     modal: $('modal'), mTitle: $('mTitle'), mText: $('mText'), mActions: $('mActions')
   };
@@ -126,6 +128,8 @@
     channel = realtime.channels.get(CHANNEL);
     channel.subscribe((m) => (ready ? apply(m, true) : buffer.push(m)));
     channel.presence.subscribe(refreshPresence);
+    callChannel = realtime.channels.get(CALL_CHANNEL); // call setup messages; not stored
+    callChannel.subscribe(onCallSignal);
 
     (async () => {
       try {
@@ -172,14 +176,18 @@
     }
     els.statusText.textContent = text;
     els.status.classList.toggle('online', online);
+    updateCallBtn();
   }
 
   function leaveChat(message) {
     inChat = false;
     ready = false;
     clearInterval(sweepTimer);
-    try { if (realtime) realtime.close(); } catch {}
-    realtime = channel = null;
+    const hadCall = callBusy();
+    endCall(null, true); // tell the other person before disconnecting
+    const rt = realtime;
+    setTimeout(() => { try { if (rt) rt.close(); } catch {} }, hadCall ? 400 : 0);
+    realtime = channel = callChannel = null;
     password = '';
     firstToken = null;
     buffer = [];
@@ -592,13 +600,260 @@
   }
 
   function autoLogout() {
-    if (inChat && LOGOUT_ON_HIDE && !picking) {
+    if (inChat && LOGOUT_ON_HIDE && !picking && !callBusy()) {
       leaveChat('You were logged out because you left the screen. Enter the password to join again.');
     }
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) autoLogout(); });
   window.addEventListener('pagehide', autoLogout);
   document.addEventListener('freeze', autoLogout);
+
+  /* ---------- voice calls ---------- */
+  // Flow: caller confirms -> other person is asked to Allow or Reject -> if allowed the call
+  // rings on their screen with Accept or Decline. Voice goes directly phone to phone.
+  const CALL_CHANNEL = 'call:room';
+  const ICE_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
+  let callChannel = null;
+  const call = { state: 'idle', role: '', id: '', pc: null, stream: null, pending: [], offer: '',
+    timeout: null, dropTimer: null, tick: null, t0: 0, muted: false };
+
+  function callBusy() { return call.state !== 'idle'; }
+  function updateCallBtn() {
+    els.callBtn.disabled = !(connState === 'connected' && partnerOnline && !callBusy() && channel);
+  }
+  function sendSignal(name, data) {
+    if (!callChannel) return;
+    Promise.resolve(callChannel.publish(name, Object.assign({ callId: call.id }, data || {}))).catch(() => {});
+  }
+  function armTimeout(ms, msg) {
+    clearTimeout(call.timeout);
+    call.timeout = setTimeout(() => endCall(msg, true), ms);
+  }
+  function showPanel(title, sub, buttons) {
+    els.callTitle.textContent = title;
+    els.callSub.textContent = sub || '';
+    els.callActions.replaceChildren();
+    buttons.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = b.label;
+      if (b.cls) btn.className = b.cls;
+      btn.addEventListener('click', () => b.onClick(btn));
+      els.callActions.appendChild(btn);
+    });
+    els.callPanel.classList.remove('hidden');
+  }
+
+  function endCall(msg, notify) {
+    if (call.state === 'idle') return;
+    const was = call.state;
+    if (notify) {
+      const name = call.role === 'caller' && (was === 'requesting' || was === 'calling') ? 'cancel' : 'end';
+      sendSignal(name);
+    }
+    clearTimeout(call.timeout); clearTimeout(call.dropTimer); clearInterval(call.tick);
+    try { if (call.pc) call.pc.close(); } catch {}
+    if (call.stream) call.stream.getTracks().forEach((t) => t.stop());
+    els.remoteAudio.srcObject = null;
+    Object.assign(call, { state: 'idle', role: '', id: '', pc: null, stream: null, pending: [], offer: '',
+      timeout: null, dropTimer: null, tick: null, t0: 0, muted: false });
+    els.callPanel.classList.add('hidden');
+    if (was === 'requested') closeModal(null);
+    if (navigator.vibrate) navigator.vibrate(0);
+    if (msg && inChat) addSystem(msg);
+    updateCallBtn();
+  }
+
+  function makePeer() {
+    const pc = new RTCPeerConnection(ICE_CONFIG);
+    call.pc = pc;
+    call.stream.getTracks().forEach((t) => pc.addTrack(t, call.stream));
+    pc.ontrack = (e) => {
+      els.remoteAudio.srcObject = e.streams[0];
+      const p = els.remoteAudio.play && els.remoteAudio.play();
+      if (p && p.catch) p.catch(() => {});
+    };
+    pc.onicecandidate = (e) => { if (e.candidate) sendSignal('ice', { candidate: e.candidate.toJSON() }); };
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (s === 'connected') onConnected();
+      else if (s === 'failed') endCall('The call could not connect. A different network (Wi-Fi vs mobile data) may help.', true);
+      else if (s === 'disconnected') {
+        clearTimeout(call.dropTimer);
+        call.dropTimer = setTimeout(() => {
+          if (call.pc && call.pc.connectionState !== 'connected') endCall('The call was lost.', true);
+        }, 6000);
+      }
+    };
+  }
+
+  function onConnected() {
+    if (call.state === 'active') return;
+    clearTimeout(call.timeout);
+    call.state = 'active';
+    call.t0 = Date.now();
+    showPanel('Voice call', '00:00', [
+      { label: 'Mute', cls: 'ghost', onClick: (btn) => {
+        call.muted = !call.muted;
+        if (call.stream) call.stream.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+        btn.textContent = call.muted ? 'Unmute' : 'Mute';
+      } },
+      { label: 'End', cls: 'danger', onClick: () => endCall('The call ended.', true) }
+    ]);
+    call.tick = setInterval(() => {
+      const s = Math.floor((Date.now() - call.t0) / 1000);
+      els.callSub.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }, 1000);
+    updateCallBtn();
+  }
+
+  async function flushIce() {
+    const list = call.pending; call.pending = [];
+    for (const c of list) { try { await call.pc.addIceCandidate(c); } catch {} }
+  }
+
+  // Step 1 (caller): confirm, then ask the other person.
+  els.callBtn.addEventListener('click', async () => {
+    if (callBusy() || !channel || !callChannel) return;
+    if (!navigator.mediaDevices || !window.RTCPeerConnection) {
+      addSystem('Calls are not supported in this browser. Try Chrome or Safari.');
+      return;
+    }
+    const ok = await choose(
+      'Call the other person?',
+      'They will be asked first and can allow or reject the call.',
+      [{ label: 'Cancel', value: false, ghost: true }, { label: 'Yes, call', value: true }]
+    );
+    if (ok !== true || callBusy()) return;
+    try {
+      call.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      addSystem('Microphone access is blocked. Allow it in your browser settings and try again.');
+      return;
+    }
+    call.state = 'requesting'; call.role = 'caller'; call.id = randomId().slice(0, 16);
+    updateCallBtn();
+    showPanel('Asking permission…', 'Waiting for the other person to allow the call.',
+      [{ label: 'Cancel', cls: 'ghost', onClick: () => endCall('Call cancelled.', true) }]);
+    sendSignal('request');
+    armTimeout(30000, 'No response to your call request.');
+  });
+
+  async function beginOffer() {
+    call.state = 'calling';
+    armTimeout(45000, 'No answer.');
+    showPanel('Calling…', 'Waiting for the other person to answer.',
+      [{ label: 'Cancel', cls: 'ghost', onClick: () => endCall('Call cancelled.', true) }]);
+    try {
+      makePeer();
+      const offer = await call.pc.createOffer();
+      await call.pc.setLocalDescription(offer);
+      sendSignal('offer', { sdp: call.pc.localDescription.sdp });
+    } catch { endCall('Could not start the call.', true); }
+  }
+
+  // Step 2 (other person): allow or reject the request.
+  async function onRequest(id) {
+    if (callBusy() || !inChat) { sendSignal('request-reply', { callId: id, ok: false }); return; }
+    call.state = 'requested'; call.role = 'callee'; call.id = id;
+    updateCallBtn();
+    if (navigator.vibrate) navigator.vibrate([250, 150, 250]);
+    armTimeout(40000, 'The call request expired.');
+    const allow = await choose(
+      'Call request',
+      'The other person wants to call you. Allow the call?',
+      [{ label: 'Reject', value: false, ghost: true }, { label: 'Allow', value: true }]
+    );
+    if (call.id !== id || call.state !== 'requested') return; // cancelled meanwhile
+    if (allow === true) {
+      sendSignal('request-reply', { ok: true });
+      call.state = 'waiting';
+      armTimeout(30000, 'The call did not start.');
+    } else {
+      sendSignal('request-reply', { ok: false });
+      endCall(null, false);
+    }
+  }
+
+  // Step 3 (other person): the call rings with Accept / Decline.
+  function onOffer(id, sdp) {
+    if (call.role !== 'callee' || call.state !== 'waiting' || id !== call.id) return;
+    if (typeof sdp !== 'string' || sdp.length > 20000) return;
+    call.offer = sdp;
+    call.state = 'ringing';
+    armTimeout(40000, 'Missed call.');
+    if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+    showPanel('Incoming voice call', 'The other person is calling you.', [
+      { label: 'Decline', cls: 'danger', onClick: () => { sendSignal('decline'); endCall(null, false); } },
+      { label: 'Accept', onClick: acceptCall }
+    ]);
+  }
+
+  async function acceptCall() {
+    if (call.state !== 'ringing') return;
+    try {
+      call.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      sendSignal('decline');
+      endCall('Microphone access is blocked. Allow it in your browser settings.', false);
+      return;
+    }
+    if (call.state !== 'ringing') { call.stream.getTracks().forEach((t) => t.stop()); return; }
+    call.state = 'connecting';
+    armTimeout(30000, 'The call could not connect.');
+    showPanel('Connecting…', '', [{ label: 'End', cls: 'danger', onClick: () => endCall('The call ended.', true) }]);
+    try {
+      makePeer();
+      await call.pc.setRemoteDescription({ type: 'offer', sdp: call.offer });
+      await flushIce();
+      const answer = await call.pc.createAnswer();
+      await call.pc.setLocalDescription(answer);
+      sendSignal('answer', { sdp: call.pc.localDescription.sdp });
+    } catch { endCall('Could not connect the call.', true); }
+  }
+
+  async function onAnswer(sdp) {
+    if (typeof sdp !== 'string' || sdp.length > 20000) return;
+    call.state = 'connecting';
+    armTimeout(30000, 'The call could not connect.');
+    showPanel('Connecting…', '', [{ label: 'End', cls: 'danger', onClick: () => endCall('The call ended.', true) }]);
+    try {
+      await call.pc.setRemoteDescription({ type: 'answer', sdp });
+      await flushIce();
+    } catch { endCall('Could not connect the call.', true); }
+  }
+
+  async function onIce(c) {
+    if (!c || typeof c.candidate !== 'string' || c.candidate.length > 2000) return;
+    const cand = { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex };
+    if (call.pc && call.pc.remoteDescription) { try { await call.pc.addIceCandidate(cand); } catch {} }
+    else call.pending.push(cand);
+  }
+
+  function onCallSignal(m) {
+    if (m.clientId === deviceId) return;
+    const d = m.data || {};
+    const id = typeof d.callId === 'string' && /^[a-z0-9]{8,32}$/.test(d.callId) ? d.callId : '';
+    if (!id) return;
+    switch (m.name) {
+      case 'request': onRequest(id); break;
+      case 'request-reply':
+        if (call.state === 'requesting' && id === call.id) {
+          if (d.ok === true) beginOffer(); else endCall('The call request was rejected.', false);
+        }
+        break;
+      case 'offer': onOffer(id, d.sdp); break;
+      case 'answer':
+        if (call.role === 'caller' && call.state === 'calling' && id === call.id) onAnswer(d.sdp);
+        break;
+      case 'ice': if (id === call.id) onIce(d.candidate); break;
+      case 'decline':
+        if (call.role === 'caller' && id === call.id) endCall('The call was declined.', false);
+        break;
+      case 'cancel': if (id === call.id) endCall('The call was cancelled.', false); break;
+      case 'end': if (id === call.id) endCall('The call ended.', false); break;
+    }
+  }
 
   /* ---------- notifications (generic, no previews, click does nothing) ---------- */
   function askNotificationPermission() {
