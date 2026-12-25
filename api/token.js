@@ -88,7 +88,8 @@ module.exports = async (req, res) => {
 
   // Signed Ably token request (no SDK needed on the server).
   const capability = JSON.stringify({
-    [CHANNEL]: ['publish', 'subscribe', 'presence', 'history']
+    [CHANNEL]: ['publish', 'subscribe', 'presence', 'history'],
+    'call:room': ['publish', 'subscribe'] // call setup messages only; nothing is stored
   });
   const timestamp = Date.now();
   const nonce = crypto.randomBytes(16).toString('hex');
