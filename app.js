@@ -21,7 +21,7 @@
     clearBtn: $('clearBtn'), composer: $('composer'), input: $('input'),
     attachBtn: $('attachBtn'), fileInput: $('fileInput'), viewer: $('viewer'), viewerImg: $('viewerImg'), saveBtn: $('saveBtn'), closeViewerBtn: $('closeViewerBtn'),
     callBtn: $('callBtn'), callPanel: $('callPanel'), callTitle: $('callTitle'), callSub: $('callSub'),
-    callActions: $('callActions'), remoteAudio: $('remoteAudio'),
+    callActions: $('callActions'), callDim: $('callDim'), remoteAudio: $('remoteAudio'),
     emojiBtn: $('emojiBtn'), emojiPanel: $('emojiPanel'),
     modal: $('modal'), mTitle: $('mTitle'), mText: $('mText'), mActions: $('mActions')
   };
@@ -615,7 +615,7 @@
   const ICE_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
   let callChannel = null;
   const call = { state: 'idle', role: '', id: '', pc: null, stream: null, pending: [], offer: '',
-    timeout: null, dropTimer: null, tick: null, t0: 0, muted: false };
+    timeout: null, dropTimer: null, tick: null, t0: 0, muted: false, speaker: false, lock: null, dimTimer: null };
 
   function callBusy() { return call.state !== 'idle'; }
   function updateCallBtn() {
@@ -629,20 +629,65 @@
     clearTimeout(call.timeout);
     call.timeout = setTimeout(() => endCall(msg, true), ms);
   }
+  // Full-screen call screen with round buttons, like a normal phone call.
   function showPanel(title, sub, buttons) {
     els.callTitle.textContent = title;
     els.callSub.textContent = sub || '';
     els.callActions.replaceChildren();
     buttons.forEach((b) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'cbtn';
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = b.label;
-      if (b.cls) btn.className = b.cls;
-      btn.addEventListener('click', () => b.onClick(btn));
-      els.callActions.appendChild(btn);
+      btn.className = 'round' + (b.kind ? ' ' + b.kind : '');
+      btn.textContent = b.icon;
+      btn.setAttribute('aria-label', b.label);
+      const lab = document.createElement('span');
+      lab.textContent = b.label;
+      btn.addEventListener('click', () => b.onClick(btn, lab));
+      wrap.append(btn, lab);
+      els.callActions.appendChild(wrap);
     });
     els.callPanel.classList.remove('hidden');
   }
+
+  // Output: web pages cannot pick the earpiece directly. Ear mode lowers the volume (Android) and asks
+  // iPhone Safari for the phone-call audio route; Speaker mode restores full volume.
+  function applyOutput() {
+    try { els.remoteAudio.volume = call.speaker ? 1 : 0.35; } catch {}
+    try { if (navigator.audioSession) navigator.audioSession.type = call.speaker ? 'auto' : 'play-and-record'; } catch {}
+  }
+
+  // Keep the screen from locking during a call (locking would cut the audio).
+  async function holdScreen() {
+    try {
+      if ('wakeLock' in navigator && !call.lock) {
+        call.lock = await navigator.wakeLock.request('screen');
+        call.lock.addEventListener('release', () => { call.lock = null; });
+      }
+    } catch {}
+  }
+  function releaseScreen() {
+    try { if (call.lock) call.lock.release(); } catch {}
+    call.lock = null;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && (call.state === 'connecting' || call.state === 'active')) holdScreen();
+  });
+
+  // Black "screen off" cover for when the phone is at your ear. Double-tap to bring the controls back.
+  function showDim() { if (call.state === 'active') els.callDim.classList.remove('hidden'); }
+  function armDim() {
+    clearTimeout(call.dimTimer);
+    if (call.state === 'active' && !call.speaker) call.dimTimer = setTimeout(showDim, 6000);
+  }
+  let lastTap = 0;
+  els.callDim.addEventListener('pointerdown', () => {
+    const now = Date.now();
+    if (now - lastTap < 450) { els.callDim.classList.add('hidden'); armDim(); }
+    lastTap = now;
+  });
+  els.callPanel.addEventListener('pointerdown', armDim);
 
   function endCall(msg, notify) {
     if (call.state === 'idle') return;
@@ -651,12 +696,15 @@
       const name = call.role === 'caller' && (was === 'requesting' || was === 'calling') ? 'cancel' : 'end';
       sendSignal(name);
     }
-    clearTimeout(call.timeout); clearTimeout(call.dropTimer); clearInterval(call.tick);
+    clearTimeout(call.timeout); clearTimeout(call.dropTimer); clearInterval(call.tick); clearTimeout(call.dimTimer);
+    releaseScreen();
+    els.callDim.classList.add('hidden');
     try { if (call.pc) call.pc.close(); } catch {}
     if (call.stream) call.stream.getTracks().forEach((t) => t.stop());
     els.remoteAudio.srcObject = null;
     Object.assign(call, { state: 'idle', role: '', id: '', pc: null, stream: null, pending: [], offer: '',
-      timeout: null, dropTimer: null, tick: null, t0: 0, muted: false });
+      timeout: null, dropTimer: null, tick: null, t0: 0, muted: false, speaker: false, lock: null, dimTimer: null });
+    try { els.remoteAudio.volume = 1; if (navigator.audioSession) navigator.audioSession.type = 'auto'; } catch {}
     els.callPanel.classList.add('hidden');
     if (was === 'requested') closeModal(null);
     if (navigator.vibrate) navigator.vibrate(0);
@@ -670,6 +718,7 @@
     call.stream.getTracks().forEach((t) => pc.addTrack(t, call.stream));
     pc.ontrack = (e) => {
       els.remoteAudio.srcObject = e.streams[0];
+      applyOutput();
       const p = els.remoteAudio.play && els.remoteAudio.play();
       if (p && p.catch) p.catch(() => {});
     };
@@ -692,14 +741,27 @@
     clearTimeout(call.timeout);
     call.state = 'active';
     call.t0 = Date.now();
+    holdScreen();
+    applyOutput();
     showPanel('Voice call', '00:00', [
-      { label: 'Mute', cls: 'ghost', onClick: (btn) => {
+      { icon: '🎤', label: 'Mute', onClick: (btn, lab) => {
         call.muted = !call.muted;
         if (call.stream) call.stream.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
-        btn.textContent = call.muted ? 'Unmute' : 'Mute';
+        btn.classList.toggle('active', call.muted);
+        btn.textContent = call.muted ? '🔇' : '🎤';
+        lab.textContent = call.muted ? 'Unmute' : 'Mute';
       } },
-      { label: 'End', cls: 'danger', onClick: () => endCall('The call ended.', true) }
+      { icon: '🔊', label: 'Speaker', onClick: (btn) => {
+        call.speaker = !call.speaker;
+        btn.classList.toggle('active', call.speaker);
+        applyOutput();
+        els.callDim.classList.add('hidden');
+        armDim();
+      } },
+      { icon: '🌙', label: 'Screen off', onClick: () => showDim() },
+      { icon: '✖', label: 'End', kind: 'danger', onClick: () => endCall('The call ended.', true) }
     ]);
+    armDim();
     call.tick = setInterval(() => {
       const s = Math.floor((Date.now() - call.t0) / 1000);
       els.callSub.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
@@ -731,10 +793,11 @@
       addSystem('Microphone access is blocked. Allow it in your browser settings and try again.');
       return;
     }
+    applyOutput();
     call.state = 'requesting'; call.role = 'caller'; call.id = randomId().slice(0, 16);
     updateCallBtn();
     showPanel('Asking permission…', 'Waiting for the other person to allow the call.',
-      [{ label: 'Cancel', cls: 'ghost', onClick: () => endCall('Call cancelled.', true) }]);
+      [{ icon: '✖', label: 'Cancel', kind: 'danger', onClick: () => endCall('Call cancelled.', true) }]);
     sendSignal('request');
     armTimeout(30000, 'No response to your call request.');
   });
@@ -742,8 +805,9 @@
   async function beginOffer() {
     call.state = 'calling';
     armTimeout(45000, 'No answer.');
+    holdScreen();
     showPanel('Calling…', 'Waiting for the other person to answer.',
-      [{ label: 'Cancel', cls: 'ghost', onClick: () => endCall('Call cancelled.', true) }]);
+      [{ icon: '✖', label: 'Cancel', kind: 'danger', onClick: () => endCall('Call cancelled.', true) }]);
     try {
       makePeer();
       const offer = await call.pc.createOffer();
@@ -784,8 +848,8 @@
     armTimeout(40000, 'Missed call.');
     if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
     showPanel('Incoming voice call', 'The other person is calling you.', [
-      { label: 'Decline', cls: 'danger', onClick: () => { sendSignal('decline'); endCall(null, false); } },
-      { label: 'Accept', onClick: acceptCall }
+      { icon: '✖', label: 'Decline', kind: 'danger', onClick: () => { sendSignal('decline'); endCall(null, false); } },
+      { icon: '📞', label: 'Accept', kind: 'ok', onClick: acceptCall }
     ]);
   }
 
@@ -799,9 +863,11 @@
       return;
     }
     if (call.state !== 'ringing') { call.stream.getTracks().forEach((t) => t.stop()); return; }
+    applyOutput();
     call.state = 'connecting';
     armTimeout(30000, 'The call could not connect.');
-    showPanel('Connecting…', '', [{ label: 'End', cls: 'danger', onClick: () => endCall('The call ended.', true) }]);
+    holdScreen();
+    showPanel('Connecting…', '', [{ icon: '✖', label: 'End', kind: 'danger', onClick: () => endCall('The call ended.', true) }]);
     try {
       makePeer();
       await call.pc.setRemoteDescription({ type: 'offer', sdp: call.offer });
@@ -816,7 +882,8 @@
     if (typeof sdp !== 'string' || sdp.length > 20000) return;
     call.state = 'connecting';
     armTimeout(30000, 'The call could not connect.');
-    showPanel('Connecting…', '', [{ label: 'End', cls: 'danger', onClick: () => endCall('The call ended.', true) }]);
+    holdScreen();
+    showPanel('Connecting…', '', [{ icon: '✖', label: 'End', kind: 'danger', onClick: () => endCall('The call ended.', true) }]);
     try {
       await call.pc.setRemoteDescription({ type: 'answer', sdp });
       await flushIce();
